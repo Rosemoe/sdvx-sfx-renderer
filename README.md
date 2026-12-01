@@ -34,13 +34,6 @@ sdvx-sfx-renderer sample\chart.vox sample\audio.s3v -o output\render.wav --note-
 Use `sdvx-sfx-renderer --help` to see the available options. `python -m sfx_renderer`
 remains available after installation.
 
-### PitchShift Backend
-
-PitchShift uses `librosa` by default. Install the optional backend with
-`python -m pip install -e ".[rubberband]"`. It also requires the Rubber Band command-line utility on `PATH` (or
-at `RUBBERBAND_EXECUTABLE`). Select it with
-`$env:SDVX_PITCH_SHIFT_BACKEND = "rubberband"` before rendering.
-
 ## Development
 
 The importable packages are in `src/vox_parser` and `src/sfx_renderer`. After

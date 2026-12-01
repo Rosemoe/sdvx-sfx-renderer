@@ -2,9 +2,6 @@
 from __future__ import annotations
 
 import os
-from pathlib import Path
-import shutil
-import subprocess
 
 import numpy as np
 from scipy import signal
@@ -602,12 +599,7 @@ class FXDSP(FilterDSP):
         if len(segment) == 0 or semitones == 0:
             return segment.copy()
 
-        backend = os.environ.get("SDVX_PITCH_SHIFT_BACKEND", "librosa").lower()
-        if backend in {"auto", "rubberband"}:
-            rubberband_output = self._apply_rubberband_pitch_shift(effect, segment, semitones)
-            if rubberband_output is not None:
-                return rubberband_output
-        if backend in {"auto", "librosa"}:
+        if os.environ.get("SDVX_PITCH_SHIFT_BACKEND", "librosa").lower() != "builtin":
             librosa_output = self._apply_librosa_pitch_shift(effect, segment, semitones)
             if librosa_output is not None:
                 return librosa_output
@@ -688,67 +680,6 @@ class FXDSP(FilterDSP):
             + output[active_start_sample:] * (1.0 - wet_ratio)
         )
         return output.astype(np.float32)
-
-    @staticmethod
-    def _rubberband_executable() -> Path | None:
-        """Locate an explicitly configured or bundled Rubber Band CLI."""
-        configured = os.environ.get("RUBBERBAND_EXECUTABLE")
-        candidates = [Path(configured)] if configured else []
-        source_root = Path(__file__).resolve().parents[1]
-        if source_root.name == "src":
-            tools_dir = source_root.parent / "tools" / "rubberband" / "rubberband-4.0.0-gpl-executable-windows"
-            candidates.extend((tools_dir / "rubberband-r3.exe", tools_dir / "rubberband.exe"))
-
-        for candidate in candidates:
-            if candidate.is_file():
-                return candidate
-
-        system_executable = shutil.which("rubberband-r3") or shutil.which("rubberband")
-        return Path(system_executable) if system_executable else None
-
-    def _apply_rubberband_pitch_shift(
-        self,
-        effect: PitchShift,
-        segment: np.ndarray,
-        semitones: float,
-    ) -> np.ndarray | None:
-        """Use the offline Rubber Band backend when its CLI is available."""
-        executable = self._rubberband_executable()
-        if executable is None:
-            return None
-
-        try:
-            import pyrubberband.pyrb as pyrb
-        except ImportError:
-            return None
-
-        # pyrubberband only exposes a module-level executable setting.
-        previous_executable = pyrb.__dict__["__RUBBERBAND_UTIL"]
-        pyrb.__dict__["__RUBBERBAND_UTIL"] = str(executable)
-        try:
-            wet = pyrb.pitch_shift(
-                segment,
-                self.sample_rate,
-                semitones,
-                rbargs={"--centre-focus": ""},
-            )
-        except (OSError, RuntimeError, subprocess.CalledProcessError, ValueError):
-            if os.environ.get("SDVX_FX_DEBUG"):
-                print("Rubber Band pitch shift failed; using the built-in backend.")
-            return None
-        finally:
-            pyrb.__dict__["__RUBBERBAND_UTIL"] = previous_executable
-
-        wet = np.asarray(wet, dtype=np.float32)
-        if wet.ndim == 1:
-            wet = wet[:, np.newaxis]
-        if wet.shape[1] != segment.shape[1]:
-            return None
-        if len(wet) < len(segment):
-            wet = np.pad(wet, ((0, len(segment) - len(wet)), (0, 0)))
-        else:
-            wet = wet[: len(segment)]
-        return _mix(segment, wet, effect.mix)
 
     def _apply_librosa_pitch_shift(
         self,
