@@ -4,7 +4,7 @@ Render SOUND VOLTEX sound effects over chart audio from a VOX chart.
 
 ## Features
 
-- Parse most sections of `.vox` chart files
+- Parse most sections of `.vox` charts encoded in UTF-8 or Windows Shift-JIS (CP932)
 - Render FX/VOL/AUTOTAB sound effects
 - Render click sounds for buttons optionally
 
