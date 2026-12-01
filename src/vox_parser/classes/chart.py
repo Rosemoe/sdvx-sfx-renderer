@@ -51,8 +51,8 @@ __all__ = [
     "ChartInfo",
 ]
 
-TICKS_PER_BAR = 192
-"""Number of ticks in a single 4/4 bar."""
+DEFAULT_BEAT_RESOLUTION = 48
+"""Number of VOX ticks per quarter note when the chart does not specify it."""
 
 HALF_TICK_BPM_THRESHOLD = Decimal("255")
 """Threshold for the BPM at which the tick rate halves."""
@@ -84,6 +84,7 @@ class BTInfo(Validateable):
     duration: Fraction = field(init=False)
     special: int = 0
     param_ex: int = 0
+    beat_resolution: int = field(default=DEFAULT_BEAT_RESOLUTION, kw_only=True, repr=False, compare=False)
 
     def _setattrhook(self, __name: str, __value: Any):
         super().__setattr__(__name, __value)
@@ -102,7 +103,7 @@ class BTInfo(Validateable):
 
     def duration_as_tick(self) -> int:
         """Convert the button duration to tick count."""
-        return round(TICKS_PER_BAR * self.duration)
+        return round(4 * self.beat_resolution * self.duration)
 
 
 @dataclass
@@ -113,6 +114,7 @@ class FXInfo(Validateable):
     duration: Fraction = field(init=False)
     special: int
     param_ex: int = 0
+    beat_resolution: int = field(default=DEFAULT_BEAT_RESOLUTION, kw_only=True, repr=False, compare=False)
 
     def _setattrhook(self, __name: str, __value: Any):
         super().__setattr__(__name, __value)
@@ -131,7 +133,7 @@ class FXInfo(Validateable):
 
     def duration_as_tick(self) -> int:
         """Convert the button duration to tick count."""
-        return round(TICKS_PER_BAR * self.duration)
+        return round(4 * self.beat_resolution * self.duration)
 
 
 @dataclass
@@ -628,6 +630,25 @@ class ChartInfo:
 
         return self._tickrate_cache[timepoint]
 
+    @property
+    def ticks_per_quarter(self) -> int:
+        """Return the chart's declared or default quarter-note resolution."""
+        return self.beat_resolution if self.beat_resolution is not None else DEFAULT_BEAT_RESOLUTION
+
+    def ticks_to_fraction(self, ticks: int) -> Fraction:
+        """Convert a VOX tick count to a fraction of a whole note."""
+        return Fraction(ticks, 4 * self.ticks_per_quarter)
+
+    def ticks_per_count(self, measure: int) -> int:
+        """Return the tick length of one count in this measure's time signature."""
+        ticks = (4 * self.ticks_per_quarter) // self.get_timesig(measure).lower
+        if ticks <= 0:
+            raise ValueError("time signature count must span at least one VOX tick")
+        return ticks
+
+    def _measure_duration(self, measure: int) -> Fraction:
+        return self.ticks_to_fraction(self.get_timesig(measure).upper * self.ticks_per_count(measure))
+
     def get_distance(self, a: TimePoint, b: TimePoint) -> Fraction:
         """
         Calculate the distance between two timepoints as a fraction.
@@ -643,7 +664,7 @@ class ChartInfo:
 
         distance = Fraction()
         for m_no in range(a.measure, b.measure):
-            distance += self.get_timesig(m_no).as_fraction()
+            distance += self._measure_duration(m_no)
         distance += b.position - a.position
 
         return distance
@@ -661,10 +682,10 @@ class ChartInfo:
         if isinstance(b, Fraction):
             modified_length = a.position + b
         else:
-            modified_length = a.position + Fraction(b, TICKS_PER_BAR)
+            modified_length = a.position + self.ticks_to_fraction(b)
 
         m_no = a.measure
-        while modified_length >= (m_len := self.get_timesig(m_no).as_fraction()):
+        while modified_length >= (m_len := self._measure_duration(m_no)):
             modified_length -= m_len
             m_no += 1
 
@@ -679,11 +700,8 @@ class ChartInfo:
         :param timepoint: The time point to convert.
         :returns: A string representing the time point in VOX format.
         """
-        timesig = self.get_timesig(timepoint.measure)
-
-        note_val = Fraction(1, timesig.lower)
-        div = timepoint.position // note_val
-        subdiv = round(TICKS_PER_BAR * (timepoint.position % note_val))
+        ticks = round(4 * self.ticks_per_quarter * timepoint.position)
+        div, subdiv = divmod(ticks, self.ticks_per_count(timepoint.measure))
 
         return f"{timepoint.measure:03},{div + 1:02},{subdiv:02}"
 
@@ -701,9 +719,8 @@ class ChartInfo:
                 self._time_to_frac_cache[timepoint] = Fraction()
             elif timepoint.position == 0:
                 prev_timepoint = TimePoint(timepoint.measure - 1, 0, 1)
-                prev_timesig = self.get_timesig(timepoint.measure - 1)
                 self._time_to_frac_cache[timepoint] = (
-                    self.timepoint_to_fraction(prev_timepoint) + prev_timesig.as_fraction()
+                    self.timepoint_to_fraction(prev_timepoint) + self._measure_duration(prev_timepoint.measure)
                 )
             else:
                 prev_timepoint = TimePoint(timepoint.measure, 0, 1)

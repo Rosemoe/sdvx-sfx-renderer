@@ -16,7 +16,6 @@ from ..classes.chart import (
     PostEffectInfo,
     SPControllerInfo,
     VolInfo,
-    TICKS_PER_BAR,
 )
 from ..classes.effects import (
     Bitcrush,
@@ -112,7 +111,7 @@ SPCONTROLLER_REGEX = re.compile(
 SECTION_REGEX: dict[VOXSection, re.Pattern] = {
     VOXSection.NONE            : re.compile(r"(?!)"),
     VOXSection.VERSION         : re.compile(r"(?P<version>\d+)"),
-    VOXSection.BEAT_RESOLUTION : re.compile(r"(?P<resolution>\d+)"),
+    VOXSection.BEAT_RESOLUTION : re.compile(r"\s*(?P<resolution>[+-]?\d+)"),
     VOXSection.TIME_SIGNATURE  : re.compile(r"(?P<timepoint>\d+,\d+,\d+)\s+(?P<upper>\d+)\s+(?P<lower>\d+)"),
     VOXSection.BPM             : re.compile(r"(?P<timepoint>\d+,\d+,\d+)\s+(?P<bpm>\d+\.\d+)\s+(?P<unknown>\d+-?)"),
     VOXSection.BPM_OPTION      : re.compile(r"^(?P<option>[^\t]+)(?:\t(?P<params>.*))?$"),
@@ -208,7 +207,9 @@ class VOXParser:
         """Parse one VOX stream into its chart data."""
         self._reset_parse_state()
 
-        for lineno, line in enumerate(file):
+        lines = list(file)
+        self._read_beat_resolution(lines)
+        for lineno, line in enumerate(lines):
             # Remove comments.
             if "//" in line:
                 index = line.find("//")
@@ -241,11 +242,32 @@ class VOXParser:
 
         return self._chart
 
+    def _read_beat_resolution(self, lines: list[str]) -> None:
+        # The game resolves timestamps after reading the whole file.
+        in_section = False
+        for line in lines:
+            if line.startswith("#"):
+                in_section = line.partition("//")[0].rstrip() == "#BEAT RESOLUTION"
+            elif in_section:
+                match = SECTION_REGEX[VOXSection.BEAT_RESOLUTION].match(line)
+                if match is not None:
+                    try:
+                        self._chart.beat_resolution = self._parse_beat_resolution(match["resolution"])
+                    except ValueError:
+                        pass  # The main parse reports invalid lines with their line numbers.
+
+    @staticmethod
+    def _parse_beat_resolution(value: str) -> int:
+        resolution = int(value)
+        if resolution <= 0:
+            raise ValueError("BEAT RESOLUTION must be positive")
+        return resolution
+
     def _convert_vox_timepoint(self, s: str) -> TimePoint:
         # This assumes there is no need to normalize the timepoint
         m, c, d = map(int, s.split(",", maxsplit=3))
-        timesig = self._chart.get_timesig(m)
-        position = Fraction(c - 1, timesig.lower) + Fraction(d, TICKS_PER_BAR)
+        ticks = (c - 1) * self._chart.ticks_per_count(m) + d
+        position = self._chart.ticks_to_fraction(ticks)
         t = TimePoint(m, position.numerator, position.denominator)
         return t
 
@@ -327,7 +349,7 @@ class VOXParser:
             self._vox_version = int(match["version"])
             self._chart.format_version = self._vox_version
         elif self._current_section == VOXSection.BEAT_RESOLUTION:
-            self._chart.beat_resolution = int(match["resolution"])
+            self._parse_beat_resolution(match["resolution"])
         elif self._current_section == VOXSection.TIME_SIGNATURE:
             timepoint = match["timepoint"]
             upper = int(match["upper"])
@@ -353,7 +375,7 @@ class VOXParser:
             self._chart.tilt_type[timepoint] = tilt_type
         elif self._current_section == VOXSection.LYRICS:
             timepoint = self._convert_vox_timepoint(match["timepoint"])
-            duration = Fraction(int(match["duration"]), TICKS_PER_BAR)
+            duration = self._chart.ticks_to_fraction(int(match["duration"]))
             self._chart.lyrics[timepoint] = LyricInfo(duration, match["text"])
         elif self._current_section == VOXSection.END_POSITION:
             end_position = self._convert_vox_timepoint(match["timepoint"])
@@ -427,7 +449,7 @@ class VOXParser:
             duration = (
                 int(duration_value[:-2])
                 if duration_value.endswith("ms")
-                else Fraction(int(duration_value), TICKS_PER_BAR)
+                else self._chart.ticks_to_fraction(int(duration_value))
             )
             self._chart.post_effect_infos.append(
                 PostEffectInfo(
@@ -513,7 +535,9 @@ class VOXParser:
                 fx_dict = self._chart.note_data.fx_l
             else:
                 fx_dict = self._chart.note_data.fx_r
-            fx_dict[timepoint] = FXInfo(Fraction(duration, TICKS_PER_BAR), special, param_ex)
+            fx_dict[timepoint] = FXInfo(
+                self._chart.ticks_to_fraction(duration), special, param_ex, beat_resolution=self._chart.ticks_per_quarter
+            )
         elif self._current_section in [
             VOXSection.TRACK_BT_A,
             VOXSection.TRACK_BT_B,
@@ -533,10 +557,12 @@ class VOXParser:
                 bt_dict = self._chart.note_data.bt_c
             else:
                 bt_dict = self._chart.note_data.bt_d
-            bt_dict[timepoint] = BTInfo(Fraction(duration, TICKS_PER_BAR), special, param_ex)
+            bt_dict[timepoint] = BTInfo(
+                self._chart.ticks_to_fraction(duration), special, param_ex, beat_resolution=self._chart.ticks_per_quarter
+            )
         elif self._current_section == VOXSection.AUTOTAB:
             timepoint = self._convert_vox_timepoint(match["timepoint"])
-            duration = Fraction(int(match["duration"]), TICKS_PER_BAR)
+            duration = self._chart.ticks_to_fraction(int(match["duration"]))
             # This is the same raw effect index used by FXInfo.special for
             # sustained FX buttons, including the VOX format's offset.
             effect_index = int(match["effect_index"])
