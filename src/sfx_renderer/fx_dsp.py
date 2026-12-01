@@ -694,9 +694,10 @@ class FXDSP(FilterDSP):
         """Locate an explicitly configured or bundled Rubber Band CLI."""
         configured = os.environ.get("RUBBERBAND_EXECUTABLE")
         candidates = [Path(configured)] if configured else []
-        project_root = Path(__file__).resolve().parent.parent
-        bundled_directory = project_root / "tools" / "rubberband" / "rubberband-4.0.0-gpl-executable-windows"
-        candidates.extend((bundled_directory / "rubberband-r3.exe", bundled_directory / "rubberband.exe"))
+        source_root = Path(__file__).resolve().parents[1]
+        if source_root.name == "src":
+            tools_dir = source_root.parent / "tools" / "rubberband" / "rubberband-4.0.0-gpl-executable-windows"
+            candidates.extend((tools_dir / "rubberband-r3.exe", tools_dir / "rubberband.exe"))
 
         for candidate in candidates:
             if candidate.is_file():

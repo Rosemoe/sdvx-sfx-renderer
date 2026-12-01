@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sdvx-sfx-renderer"
+version = "0.1.0"
+description = "Render SOUND VOLTEX sound effects over chart audio from a VOX chart."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=2.2",
+    "scipy>=1.15",
+    "librosa>=0.11",
+]
+
+[project.optional-dependencies]
+rubberband = ["pyrubberband>=0.4"]
+
+[project.scripts]
+sdvx-sfx-renderer = "sfx_renderer.renderer:main"
+
+[tool.setuptools]
+include-package-data = false
+
+[tool.setuptools.packages.find]
+where = ["src"]
+namespaces = false
+
+[tool.setuptools.package-data]
+sfx_renderer = ["resources/*.wav", "resources/shot/*.wav"]
