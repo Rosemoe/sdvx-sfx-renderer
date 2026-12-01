@@ -23,7 +23,7 @@ from .events import FXRenderEvent
 from .fx_dsp import FXDSP
 from .note_sfx import NoteHitSFX
 from .shot_sfx import ShotSFX
-from .vol_dsp import VolDSP
+from .vol_dsp import DEFAULT_LASER_PEAK_DELAY_MS, VolDSP
 
 DEFAULT_SAMPLE_RATE = 44100
 DEFAULT_CHANNELS = 2
@@ -48,6 +48,7 @@ class FXEffects(FXDSP, VolDSP, NoteHitSFX, ShotSFX):
         output_path: str | Path,
         *,
         offset_ms: float = 0.0,
+        laser_peak_delay_ms: float = DEFAULT_LASER_PEAK_DELAY_MS,
         knob_path: str | Path | None = None,
         knob_volume: float = 1.0,
         click_path: str | Path | None = None,
@@ -75,6 +76,7 @@ class FXEffects(FXDSP, VolDSP, NoteHitSFX, ShotSFX):
             chart,
             audio,
             offset_ms=offset_ms,
+            laser_peak_delay_ms=laser_peak_delay_ms,
             knob_audio=knob_audio,
             knob_volume=knob_volume,
             click_audio=click_audio,
@@ -125,6 +127,7 @@ class FXEffects(FXDSP, VolDSP, NoteHitSFX, ShotSFX):
         audio: np.ndarray,
         *,
         offset_ms: float = 0.0,
+        laser_peak_delay_ms: float = DEFAULT_LASER_PEAK_DELAY_MS,
         knob_audio: np.ndarray | None = None,
         knob_volume: float = 1.0,
         click_audio: np.ndarray | None = None,
@@ -152,7 +155,7 @@ class FXEffects(FXDSP, VolDSP, NoteHitSFX, ShotSFX):
                 source_audio=source_audio,
                 source_offset_samples=source_offset_samples,
             )
-        self._render_vol_effects(chart, output, offset_ms=offset_ms)
+        self._render_vol_effects(chart, output, offset_ms=offset_ms, laser_peak_delay_ms=laser_peak_delay_ms)
         if knob_audio is not None and len(knob_audio) > 0 and knob_volume > 0:
             self._render_knob_sounds(chart, output, knob_audio, offset_ms=offset_ms, volume=knob_volume)
         if click_audio is not None and len(click_audio) > 0 and click_volume > 0:
@@ -485,6 +488,12 @@ def main() -> None:
     parser.add_argument("-o", "--output", type=Path, default=Path("output/fx_render.wav"), help="Output audio path.")
     parser.add_argument("--sample-rate", type=int, default=DEFAULT_SAMPLE_RATE, help="Render sample rate.")
     parser.add_argument("--offset-ms", type=float, default=0.0, help="Audio offset applied to chart events.")
+    parser.add_argument(
+        "--laser-peak-delay-ms",
+        type=float,
+        default=DEFAULT_LASER_PEAK_DELAY_MS,
+        help="Delay only the Laser Peak control curve (default: %(default)g ms).",
+    )
     parser.add_argument("--knob-sound", type=Path, default=DEFAULT_KNOB_PATH, help="VOL side-to-side knob sound path.")
     parser.add_argument("--knob-volume", type=float, default=1.0, help="VOL knob sound gain.")
     parser.add_argument("--no-knob", action="store_true", help="Disable VOL side-to-side knob sounds.")
@@ -502,6 +511,7 @@ def main() -> None:
         args.audio,
         args.output,
         offset_ms=args.offset_ms,
+        laser_peak_delay_ms=args.laser_peak_delay_ms,
         knob_path=None if args.no_knob else args.knob_sound,
         knob_volume=args.knob_volume,
         click_path=args.click_sound if args.note_hit else None,

@@ -23,13 +23,17 @@ PEAK_FREQUENCIES_HZ = [
     10240.0, 10800.0
 ]
 
+def _peak_position_index(raw_position: float) -> int:
+    return max(0, min(int(raw_position), len(PEAK_FREQUENCIES_HZ) - 1))
+
+
 def get_peak_parameters(raw_position: float) -> tuple[float, float, float]:
     """Map a game laser coordinate to DirectSound ParamEq parameters.
 
     Returns ``(center_frequency_hz, bandwidth_semitones, gain_db)`` for one
     stereo ``IDirectSoundFXParamEq`` instance.
     """
-    index = max(0, min(int(raw_position), len(PEAK_FREQUENCIES_HZ) - 1))
+    index = _peak_position_index(raw_position)
     frequency_hz = max(80.0, min(PEAK_FREQUENCIES_HZ[index], 16000.0))
 
     if frequency_hz < 200.0:
@@ -46,3 +50,17 @@ def get_peak_parameters(raw_position: float) -> tuple[float, float, float]:
         gain_db = 0.0
 
     return frequency_hz, bandwidth_semitones, gain_db
+
+
+def get_peak_playback_gain(raw_position: float) -> float:
+    """Return the linear BGM gain set alongside the EQ by sub_1805DF900."""
+    index = _peak_position_index(raw_position)
+    if index < 4:
+        return 1.0
+    if index < 95:
+        return 0.8 - (index - 4) * 0.0025274728
+    if index < 100:
+        return 0.57
+    if index < 120:
+        return 0.57 + (index - 100) * 0.0115
+    return 0.8

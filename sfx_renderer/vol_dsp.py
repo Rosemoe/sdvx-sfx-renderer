@@ -1,7 +1,10 @@
 """DSP implementations for VOL laser filters and knob sounds."""
 from __future__ import annotations
 
+import math
 import os
+import sys
+from collections.abc import Iterator
 from decimal import Decimal
 
 import numpy as np
@@ -11,20 +14,35 @@ from vox_parser.classes.chart import ChartInfo
 from vox_parser.classes.effects import Bitcrush, Effect, HighpassFilter, LowpassFilter
 from vox_parser.classes.enums import FILTER_TYPE_PARAM_ASSIGN, EasingType, NoteType, SegmentFlag
 
+from ._directsound import open_param_eq
 from .audio import clamp, overlay_audio
 from .filters import FilterDSP
-from .vol_peaking import get_peak_parameters
+from .vol_peaking import get_peak_parameters, get_peak_playback_gain
 
 _clamp = clamp
 
+DEFAULT_LASER_PEAK_DELAY_MS = 80.0
 LASER_FILTER_UPDATE_HZ = 60.0
 VOL_FILTER_BLOCK_SIZE = 512
 
 class VolDSP(FilterDSP):
-    def _render_vol_effects(self, chart: ChartInfo, output: np.ndarray, *, offset_ms: float) -> None:
+    def _render_vol_effects(
+        self,
+        chart: ChartInfo,
+        output: np.ndarray,
+        *,
+        offset_ms: float,
+        laser_peak_delay_ms: float = DEFAULT_LASER_PEAK_DELAY_MS,
+    ) -> None:
+        if not math.isfinite(laser_peak_delay_ms) or laser_peak_delay_ms < 0:
+            raise ValueError("Laser Peak delay must be a finite, nonnegative number.")
+        delay_samples = round(laser_peak_delay_ms * self.sample_rate / 1000.0)
         offset_seconds = Decimal(str(offset_ms)) / Decimal(1000)
-        laser_value = np.zeros(len(output), dtype=np.float32)
-        laser_filter = np.full(len(output), -1, dtype=np.int16)
+        # Keep pre-roll positions that a delayed Peak can use after the audio starts.
+        history_samples = min(delay_samples, max(0, -round(float(offset_seconds) * self.sample_rate)))
+        timeline_length = len(output) + history_samples
+        laser_value = np.zeros(timeline_length, dtype=np.float32)
+        laser_filter = np.full(timeline_length, -1, dtype=np.int16)
 
         for note_type, vol_dict in ((NoteType.VOL_L, chart.note_data.vol_l), (NoteType.VOL_R, chart.note_data.vol_r)):
             points = sorted(vol_dict.items())
@@ -34,13 +52,13 @@ class VolDSP(FilterDSP):
 
                 start_time = chart._get_elapsed_time(time_i) + offset_seconds
                 end_time = chart._get_elapsed_time(time_f) + offset_seconds
-                start_sample = int(round(float(start_time) * self.sample_rate))
-                end_sample = int(round(float(end_time) * self.sample_rate))
+                start_sample = int(round(float(start_time) * self.sample_rate)) + history_samples
+                end_sample = int(round(float(end_time) * self.sample_rate)) + history_samples
                 if end_sample <= start_sample:
                     continue
 
                 clip_start = max(0, start_sample)
-                clip_end = min(len(output), end_sample)
+                clip_end = min(timeline_length, end_sample)
                 if clip_end <= clip_start:
                     continue
 
@@ -67,16 +85,33 @@ class VolDSP(FilterDSP):
             np.r_[True, (active[1:] != active[:-1]) | (laser_filter[1:] != laser_filter[:-1]), True]
         )
         rendered_ranges = 0
+        delayed_peaks: list[tuple[slice, np.ndarray]] = []
         for start, end in zip(edges[:-1], edges[1:]):
             if not active[start]:
                 continue
             filter_index = int(laser_filter[start])
             filter_effect = self._get_laser_filter(chart, filter_index)
-            output[start:end] = self._apply_laser_filter(
-                output[start:end],
+            if delay_samples and filter_effect is None:
+                peak_start = start - history_samples + delay_samples
+                peak_end = min(len(output), end - history_samples + delay_samples)
+                if peak_start < peak_end:
+                    delayed_peaks.append((slice(peak_start, peak_end), laser_value[start:start + peak_end - peak_start]))
+                continue
+
+            start = max(start, history_samples)
+            if start >= end:
+                continue
+            span = slice(start - history_samples, end - history_samples)
+            output[span] = self._apply_laser_filter(
+                output[span],
                 laser_value[start:end],
                 filter_effect,
             )
+            rendered_ranges += 1
+
+        # Live Peak EQ also acts on audio already rendered with LPF/HPF/BitCrush.
+        for span, values in delayed_peaks:
+            output[span] = self._apply_laser_peaking_filter(output[span], values)
             rendered_ranges += 1
 
         if os.environ.get("SDVX_FX_DEBUG"):
@@ -116,19 +151,57 @@ class VolDSP(FilterDSP):
         return self._apply_laser_peaking_filter(segment, values)
 
     def _apply_laser_peaking_filter(self, segment: np.ndarray, values: np.ndarray) -> np.ndarray:
-        wet = np.empty_like(segment)
+        if len(segment) == 0:
+            return segment.copy()
+
+        if sys.platform == "win32":
+            wet = np.array(segment, dtype=np.float32, order="C", copy=True)
+            channels = wet.shape[1] if wet.ndim == 2 else 1
+            try:
+                with open_param_eq(self.sample_rate, channels) as process:
+                    for span, position in self._laser_peak_blocks(values):
+                        process(wet[span], *get_peak_parameters(position))
+                        wet[span] *= get_peak_playback_gain(position)
+                return wet.astype(segment.dtype, copy=False)
+            except OSError as error:
+                if os.environ.get("SDVX_FX_DEBUG"):
+                    print(f"Laser Peak: falling back to biquad ({error})")
+
+        return self._apply_laser_peak_biquad(segment, values)
+
+    def _laser_peak_blocks(self, values: np.ndarray) -> Iterator[tuple[slice, float]]:
         block_size = max(1, round(self.sample_rate / LASER_FILTER_UPDATE_HZ))
-        for start in range(0, len(segment), block_size):
-            end = min(start + block_size, len(segment))
-            v = float(values[(start + end - 1) // 2])
-            center_frequency_hz, bandwidth_semitones, gain_db = get_peak_parameters(v * 127.0)
-            bandwidth_octaves = bandwidth_semitones / 12.0
-            b, a = self._biquad_peaking(
-                center_frequency_hz,
-                bandwidth_octaves=bandwidth_octaves,
-                gain_db=gain_db,
-            )
-            wet[start:end] = signal.lfilter(b, a, segment[start:end], axis=0)
+        for start in range(0, len(values), block_size):
+            end = min(start + block_size, len(values))
+            yield slice(start, end), float(values[(start + end - 1) // 2]) * 127.0
+
+    def _apply_laser_peak_biquad(self, segment: np.ndarray, values: np.ndarray) -> np.ndarray:
+        wet = np.empty_like(segment)
+        x2, x1 = np.zeros((2, *segment.shape[1:]), dtype=np.float64)
+        y2, y1 = np.zeros_like(x2), np.zeros_like(x1)
+        for span, position in self._laser_peak_blocks(values):
+            frequency, bandwidth, gain_db = get_peak_parameters(position)
+            block = segment[span].astype(np.float64, copy=False)
+            if gain_db == 0.0:
+                filtered = block
+            else:
+                b, a = self._biquad_peaking(
+                    min(frequency, self.sample_rate / 3.0),
+                    bandwidth_octaves=bandwidth / 12.0,
+                    gain_db=gain_db,
+                )
+                # Rebuild the delay registers from unscaled history when the EQ changes.
+                z1 = b[2] * x1 - a[2] * y1
+                z0 = b[1] * x1 + b[2] * x2 - a[1] * y1 - a[2] * y2
+                filtered, _ = signal.lfilter(b, a, block, axis=0, zi=np.stack((z0, z1)))
+
+            if len(block) >= 2:
+                x2, x1 = block[-2:]
+                y2, y1 = filtered[-2:]
+            else:
+                x2, x1 = x1, block[-1]
+                y2, y1 = y1, filtered[-1]
+            wet[span] = filtered * get_peak_playback_gain(position)
         return wet
 
     def _apply_laser_pass_filter(
