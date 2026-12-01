@@ -15,7 +15,6 @@ from vox_parser import parse_vox
 from vox_parser.classes.chart import ChartInfo
 from vox_parser.classes.effects import Effect, Flanger, PitchShift, ProvisionalSampler, Retrigger, RetriggerEx
 from vox_parser.classes.enums import FILTER_TYPE_PARAM_ASSIGN, NoteType, SegmentFlag
-from vox_parser.classes.time import TimePoint
 
 from .audio import decode_audio as _decode_audio
 from .audio import encode_audio as _encode_audio
@@ -181,8 +180,8 @@ class FXEffects(FXDSP, VolDSP, NoteHitSFX, ShotSFX):
                 if SegmentFlag.END in vol_i.point_type or vol_i.filter_index != FILTER_TYPE_PARAM_ASSIGN:
                     continue
 
-                start = chart._get_elapsed_time(time_i) + offset_seconds
-                end = chart._get_elapsed_time(time_f) + offset_seconds
+                start = chart.get_elapsed_time(time_i) + offset_seconds
+                end = chart.get_elapsed_time(time_f) + offset_seconds
                 start_sample = int(round(float(start) * self.sample_rate))
                 end_sample = int(round(float(end) * self.sample_rate))
                 clip_start = max(0, start_sample)
@@ -357,8 +356,8 @@ class FXEffects(FXDSP, VolDSP, NoteHitSFX, ShotSFX):
             return seconds
         target = Decimal(str(max(seconds, 0.0)))
         for index, timepoint in enumerate(bpm_points):
-            start = chart._get_elapsed_time(timepoint)
-            end = chart._get_elapsed_time(bpm_points[index + 1]) if index + 1 < len(bpm_points) else None
+            start = chart.get_elapsed_time(timepoint)
+            end = chart.get_elapsed_time(bpm_points[index + 1]) if index + 1 < len(bpm_points) else None
             if end is not None and target >= end:
                 continue
             bpm = float(chart.bpms[timepoint])
@@ -385,17 +384,6 @@ class FXEffects(FXDSP, VolDSP, NoteHitSFX, ShotSFX):
 
     def _collect_events(self, chart: ChartInfo, audio_samples: int, offset_ms: float) -> list[FXRenderEvent[Effect]]:
         fx_notes = sorted(chart.note_data.iter_fxs(), key=lambda item: item[1])
-        latest = TimePoint()
-        for _, timepoint, fx in fx_notes:
-            latest = max(latest, chart.add_duration(timepoint, fx.duration))
-        for timepoint, autotab in chart.autotab_infos.items():
-            latest = max(latest, chart.add_duration(timepoint, autotab.duration))
-        chart_endpoint = chart.end_position or TimePoint(chart.end_measure, 0, 1)
-        endpoint = max(chart_endpoint, latest)
-        chart._elapsed_time.clear()
-        chart._elapsed_time_bpm.clear()
-        chart._bpm_durations.clear()
-        chart._calculate_bpm_durations(endpoint)
 
         # A zero-duration FX note is a tap/shot trigger, not the beginning of
         # a sustained effect.  It must not truncate an active FX hold.
@@ -425,8 +413,8 @@ class FXEffects(FXDSP, VolDSP, NoteHitSFX, ShotSFX):
                 if end_timepoint < nominal_end_timepoint
                 else ""
             )
-            start = chart._get_elapsed_time(timepoint) + offset_seconds
-            end = chart._get_elapsed_time(end_timepoint) + offset_seconds
+            start = chart.get_elapsed_time(timepoint) + offset_seconds
+            end = chart.get_elapsed_time(end_timepoint) + offset_seconds
             start_sample = max(0, int(round(float(start) * self.sample_rate)))
             end_sample = min(audio_samples, int(round(float(end) * self.sample_rate)))
             if end_sample <= start_sample:
@@ -455,8 +443,8 @@ class FXEffects(FXDSP, VolDSP, NoteHitSFX, ShotSFX):
             if not 0 <= effect_index < len(chart.effect_list):
                 continue
             end_timepoint = chart.add_duration(timepoint, autotab.duration)
-            start = chart._get_elapsed_time(timepoint) + offset_seconds
-            end = chart._get_elapsed_time(end_timepoint) + offset_seconds
+            start = chart.get_elapsed_time(timepoint) + offset_seconds
+            end = chart.get_elapsed_time(end_timepoint) + offset_seconds
             start_sample = max(0, int(round(float(start) * self.sample_rate)))
             end_sample = min(audio_samples, int(round(float(end) * self.sample_rate)))
             if end_sample <= start_sample:

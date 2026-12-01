@@ -50,8 +50,8 @@ class VolDSP(FilterDSP):
                 if SegmentFlag.END in vol_i.point_type or vol_i.filter_index == FILTER_TYPE_PARAM_ASSIGN:
                     continue
 
-                start_time = chart._get_elapsed_time(time_i) + offset_seconds
-                end_time = chart._get_elapsed_time(time_f) + offset_seconds
+                start_time = chart.get_elapsed_time(time_i) + offset_seconds
+                end_time = chart.get_elapsed_time(time_f) + offset_seconds
                 start_sample = int(round(float(start_time) * self.sample_rate)) + history_samples
                 end_sample = int(round(float(end_time) * self.sample_rate)) + history_samples
                 if end_sample <= start_sample:
@@ -287,7 +287,7 @@ class VolDSP(FilterDSP):
         for note_type, timepoint, vol in sorted(chart.note_data.iter_vols(), key=lambda item: item[1]):
             if not self._is_vol_slam(vol.start, vol.end):
                 continue
-            start = chart._get_elapsed_time(timepoint) + offset_seconds
+            start = chart.get_elapsed_time(timepoint) + offset_seconds
             start_sample = int(round(float(start) * self.sample_rate))
             if os.environ.get("SDVX_FX_DEBUG"):
                 print(

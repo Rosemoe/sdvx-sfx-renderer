@@ -53,9 +53,8 @@ class BeatResolutionTests(unittest.TestCase):
         self.assertEqual(chart.add_duration(start, 480), end)
         self.assertEqual(chart.add_duration(start, duration), end)
         self.assertEqual(chart.get_distance(start, end), duration)
-        chart._calculate_bpm_durations(TimePoint(3))
-        self.assertEqual(chart._get_elapsed_time(start), Decimal("1.25"))
-        self.assertEqual(chart._get_elapsed_time(end), Decimal("1.625"))
+        self.assertEqual(chart.get_elapsed_time(end), Decimal("1.625"))
+        self.assertEqual(chart.get_elapsed_time(start), Decimal("1.25"))
 
     def test_invalid_resolution_keeps_default_and_warns(self) -> None:
         with self.assertLogs("vox_parser.parser.vox", level="WARNING") as warnings:

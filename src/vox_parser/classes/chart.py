@@ -5,6 +5,7 @@ import itertools
 import logging
 import math
 
+from bisect import bisect_right
 from collections.abc import Iterable
 from dataclasses import dataclass, field, InitVar
 from decimal import Decimal
@@ -54,6 +55,7 @@ __all__ = [
 DEFAULT_BEAT_RESOLUTION = 48
 """Number of VOX ticks per quarter note when the chart does not specify it."""
 
+DEFAULT_BPM = Decimal("120")
 HALF_TICK_BPM_THRESHOLD = Decimal("255")
 """Threshold for the BPM at which the tick rate halves."""
 
@@ -406,20 +408,20 @@ class ChartInfo:
     _custom_filter: dict[str, Effect] = field(default_factory=dict, init=False, repr=False)
 
     # Timing cache
-    _elapsed_time: dict[TimePoint, Decimal] = field(default_factory=dict, init=False, repr=False)
-    _elapsed_time_bpm: dict[TimePoint, Decimal] = field(default_factory=dict, init=False, repr=False)
-    _bpm_durations: dict[Decimal, Decimal] = field(default_factory=dict, init=False, repr=False)
-
-    # Cached values
-    _timesig_cache: dict[int, TimeSignature] = field(default_factory=dict, init=False, repr=False)
-    _bpm_cache: dict[TimePoint, Decimal] = field(default_factory=dict, init=False, repr=False)
-    _tickrate_cache: dict[TimePoint, Fraction] = field(default_factory=dict, init=False, repr=False)
-    _time_to_frac_cache: dict[TimePoint, Fraction] = field(default_factory=dict, init=False, repr=False)
+    _bpm_snapshot: dict[TimePoint, Decimal] = field(default_factory=dict, init=False, repr=False, compare=False)
+    _bpm_points: list[TimePoint] = field(default_factory=list, init=False, repr=False, compare=False)
+    _bpm_times: list[Decimal] = field(default_factory=list, init=False, repr=False, compare=False)
+    _timesig_snapshot: dict[TimePoint, TimeSignature] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
+    _timesig_cache: dict[int, TimeSignature] = field(default_factory=dict, init=False, repr=False, compare=False)
+    _measure_starts: list[Fraction] = field(default_factory=list, init=False, repr=False, compare=False)
+    _cached_resolution: int | None = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self):
         # Default values
-        self.bpms[TimePoint()] = Decimal("120")
-        self.timesigs[TimePoint()] = TimeSignature()
+        self.bpms.setdefault(TimePoint(), DEFAULT_BPM)
+        self.timesigs.setdefault(TimePoint(), TimeSignature())
         self.tilt_type[TimePoint()] = TiltType.NORMAL
 
         # Populate filter list
@@ -533,54 +535,44 @@ class ChartInfo:
                 if laser.start != laser.end:
                     slam_locations.append(timept)
 
-    # Figure out how long each particular BPM lasts
-    # Helpful to figure out time elapsed for a particular note
-    def _calculate_bpm_durations(self, endpoint: TimePoint) -> None:
-        """
-        Calculate the time elapsed between each BPM change.
+    def _refresh_time_signatures(self) -> None:
+        # Chart maps are mutable; timing queries must see changes made after parsing.
+        if self._timesig_snapshot != self.timesigs or self._cached_resolution != self.beat_resolution:
+            self._timesig_snapshot = self.timesigs.copy()
+            self._cached_resolution = self.beat_resolution
+            self._timesig_cache.clear()
+            self._measure_starts.clear()
+            self._bpm_times.clear()
 
-        This function is a prerequisite to :meth:`~vox_parser.classes.chart.ChartInfo._get_elapsed_time`.
+    def _refresh_bpm_points(self) -> None:
+        if not self._bpm_points or self._bpm_snapshot != self.bpms:
+            self._bpm_snapshot = self.bpms.copy()
+            self._bpm_points = sorted(self.bpms.keys() | {TimePoint()})
+            self._bpm_times.clear()
 
-        :param endpoint: The time point for the end of the chart.
-        """
-        running_total = Decimal()
-        for timept_i, timept_f in itertools.pairwise([*self.bpms.keys(), endpoint]):
-            # First BPM point should be at 001,01,00, which means elapsed time is 0 sec.
-            if not self._elapsed_time_bpm:
-                self._elapsed_time_bpm[timept_i] = Decimal()
-            cur_bpm = self.bpms[timept_i]
-            # Distance is in fractions of 4 beats -- i.e. 1 distance = 4 beats
-            bpm_distance = self.get_distance(timept_i, timept_f)
-            # Inverse of BPM is in minutes/beat
-            # Multiply that with distance to get duration in minutes
-            # So we need to multiply with 60 sec/min
-            # tl;dr: 1 / bpm (min/beat) * 60 (sec/min) * distance (dist) * 4 (beats/dist)
-            bpm_duration = 1 / cur_bpm * 4 * 60 * bpm_distance.numerator / bpm_distance.denominator
-            if cur_bpm not in self._bpm_durations:
-                self._bpm_durations[cur_bpm] = Decimal()
-            self._bpm_durations[cur_bpm] += bpm_duration
-            running_total += bpm_duration
-            self._elapsed_time_bpm[timept_f] = running_total
+    @staticmethod
+    def _seconds_at_bpm(distance: Fraction, bpm: Decimal) -> Decimal:
+        return (240 * distance.numerator) / (bpm * distance.denominator)
 
-        self._elapsed_time = dict(self._elapsed_time_bpm)
+    def get_elapsed_time(self, timepoint: TimePoint) -> Decimal:
+        """Return seconds relative to ``001,01,00`` without precomputing a chart endpoint."""
+        self._refresh_time_signatures()
+        self._refresh_bpm_points()
+        if not self._bpm_times:
+            times = [Decimal()]
+            for start, end in itertools.pairwise(self._bpm_points):
+                duration = self._seconds_at_bpm(self.get_distance(start, end), self._bpm_snapshot.get(start, DEFAULT_BPM))
+                times.append(times[-1] + duration)
+            origin = times[bisect_right(self._bpm_points, TimePoint()) - 1]
+            self._bpm_times = [time - origin for time in times] if origin else times
 
-    def _get_elapsed_time(self, timept: TimePoint) -> Decimal:
-        """Convert timepoint into seconds."""
-        if timept not in self._elapsed_time:
-            prev_elapsed_time = Decimal()
-            prev_timept = TimePoint()
-            for cur_timept, elapsed_time in self._elapsed_time.items():
-                if cur_timept > timept:
-                    break
-                prev_elapsed_time = elapsed_time
-                prev_timept = cur_timept
-            # Similar calculation as in _populate_bpm_durations
-            cur_bpm = self.get_bpm(prev_timept)
-            note_distance_frac = self.get_distance(timept, prev_timept)
-            note_distance = 1 / cur_bpm * 4 * 60 * note_distance_frac.numerator / note_distance_frac.denominator
-            self._elapsed_time[timept] = prev_elapsed_time + note_distance
+        index = max(0, bisect_right(self._bpm_points, timepoint) - 1)
+        anchor = self._bpm_points[index]
+        bpm = self._bpm_snapshot.get(anchor, DEFAULT_BPM)
+        distance = self.timepoint_to_fraction(timepoint) - self.timepoint_to_fraction(anchor)
+        return self._bpm_times[index] + self._seconds_at_bpm(distance, bpm)
 
-        return self._elapsed_time[timept]
+    _get_elapsed_time = get_elapsed_time
 
     def get_timesig(self, measure: int) -> TimeSignature:
         """
@@ -589,13 +581,10 @@ class ChartInfo:
         :param measure: The measure number (measure starts from 1).
         :returns: The measure's time signature.
         """
+        self._refresh_time_signatures()
         if measure not in self._timesig_cache:
-            prev_timesig = TimeSignature()
-            for timept, timesig in self.timesigs.items():
-                if timept.measure > measure:
-                    break
-                prev_timesig = timesig
-            self._timesig_cache[measure] = prev_timesig
+            latest = max((point for point in self._timesig_snapshot if point.measure <= measure), default=None)
+            self._timesig_cache[measure] = self._timesig_snapshot[latest] if latest is not None else TimeSignature()
 
         return self._timesig_cache[measure]
 
@@ -606,15 +595,9 @@ class ChartInfo:
         :param timepoint: The time point to query.
         :returns: The chart's BPM at that time point.
         """
-        if timepoint not in self._bpm_cache:
-            prev_bpm = Decimal()
-            for timept, bpm in self.bpms.items():
-                if timept > timepoint:
-                    break
-                prev_bpm = bpm
-            self._bpm_cache[timepoint] = prev_bpm
-
-        return self._bpm_cache[timepoint]
+        self._refresh_bpm_points()
+        index = max(0, bisect_right(self._bpm_points, timepoint) - 1)
+        return self._bpm_snapshot.get(self._bpm_points[index], DEFAULT_BPM)
 
     def get_tick_rate(self, timepoint: TimePoint) -> Fraction:
         """
@@ -623,12 +606,7 @@ class ChartInfo:
         :param measure: The point to query.
         :returns: The active tick rate at that time point. Holds and lasers tick at this rate.
         """
-        if timepoint not in self._tickrate_cache:
-            self._tickrate_cache[timepoint] = (
-                Fraction(1, 16) if self.get_bpm(timepoint) < HALF_TICK_BPM_THRESHOLD else Fraction(1, 8)
-            )
-
-        return self._tickrate_cache[timepoint]
+        return Fraction(1, 16) if self.get_bpm(timepoint) < HALF_TICK_BPM_THRESHOLD else Fraction(1, 8)
 
     @property
     def ticks_per_quarter(self) -> int:
@@ -657,17 +635,7 @@ class ChartInfo:
         :param b: The second time point.
         :returns: The distance between two timepoints. This is always non-negative.
         """
-        if a == b:
-            return Fraction()
-        if b < a:
-            a, b = b, a
-
-        distance = Fraction()
-        for m_no in range(a.measure, b.measure):
-            distance += self._measure_duration(m_no)
-        distance += b.position - a.position
-
-        return distance
+        return abs(self.timepoint_to_fraction(b) - self.timepoint_to_fraction(a))
 
     def add_duration(self, a: TimePoint, b: Fraction | int) -> TimePoint:
         """
@@ -714,19 +682,15 @@ class ChartInfo:
         :param timepoint: The time point to convert.
         :returns: A fraction representing the time point.
         """
-        if timepoint not in self._time_to_frac_cache:
-            if timepoint == TimePoint():
-                self._time_to_frac_cache[timepoint] = Fraction()
-            elif timepoint.position == 0:
-                prev_timepoint = TimePoint(timepoint.measure - 1, 0, 1)
-                self._time_to_frac_cache[timepoint] = (
-                    self.timepoint_to_fraction(prev_timepoint) + self._measure_duration(prev_timepoint.measure)
-                )
-            else:
-                prev_timepoint = TimePoint(timepoint.measure, 0, 1)
-                self._time_to_frac_cache[timepoint] = self.timepoint_to_fraction(prev_timepoint) + timepoint.position
-
-        return self._time_to_frac_cache[timepoint]
+        self._refresh_time_signatures()
+        if timepoint.measure == 0:
+            return timepoint.position - self._measure_duration(0)
+        if not self._measure_starts:
+            self._measure_starts.append(Fraction())
+        while len(self._measure_starts) < timepoint.measure:
+            last = self._measure_starts[-1]
+            self._measure_starts.append(last + self._measure_duration(len(self._measure_starts)))
+        return self._measure_starts[timepoint.measure - 1] + timepoint.position
 
     @property
     def chip_notecount(self) -> int:

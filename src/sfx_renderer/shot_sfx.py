@@ -37,7 +37,7 @@ class ShotSFX:
                 missing_slots.add(fx.special)
                 continue
 
-            start = chart._get_elapsed_time(timepoint) + offset_seconds
+            start = chart.get_elapsed_time(timepoint) + offset_seconds
             start_sample = int(round(float(start) * self.sample_rate))
             overlay_audio(output, shot, start_sample, volume)
             rendered_count += 1
