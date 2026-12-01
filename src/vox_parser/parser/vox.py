@@ -161,6 +161,7 @@ SEGMENT_TYPE_MAP = [
 ]
 SCRIPT_START_REGEX = re.compile(r"@SCRIPTSTART\s+(?P<script_id>\d+)")
 SCRIPT_END_REGEX = re.compile(r"@SCRIPTEND")
+SPCONTROLLER_SECTIONS = (VOXSection.SPCONTROLLER, VOXSection.LOCKED_SPCONTROLLER)
 
 logger = logging.getLogger(__name__)
 
@@ -218,7 +219,9 @@ class VOXParser:
             line = line.rstrip()
             # Section markers start with '#'
             if line.startswith("#"):
-                section_name = line[1:]
+                section_name = self._get_section_name(line, self._current_section)
+                if section_name is None:
+                    continue
                 self._current_section = SECTION_MAP[section_name]
                 if self._current_section in (VOXSection.TRACK_VOL_L_ORIG, VOXSection.TRACK_VOL_R_ORIG):
                     if not self._parse_original_vols:
@@ -242,13 +245,22 @@ class VOXParser:
 
         return self._chart
 
+    @staticmethod
+    def _get_section_name(line: str, current_section: VOXSection) -> str | None:
+        if current_section in SPCONTROLLER_SECTIONS:
+            # The game reads this section through #END and skips other hash-prefixed rows.
+            return "END" if line.startswith("#END") else None
+        return line[1:]
+
     def _read_beat_resolution(self, lines: list[str]) -> None:
         # The game resolves timestamps after reading the whole file.
-        in_section = False
+        section = VOXSection.NONE
         for line in lines:
             if line.startswith("#"):
-                in_section = line.partition("//")[0].rstrip() == "#BEAT RESOLUTION"
-            elif in_section:
+                name = self._get_section_name(line.partition("//")[0].rstrip(), section)
+                if name is not None:
+                    section = SECTION_MAP.get(name, VOXSection.NONE)
+            elif section == VOXSection.BEAT_RESOLUTION:
                 match = SECTION_REGEX[VOXSection.BEAT_RESOLUTION].match(line)
                 if match is not None:
                     try:
@@ -570,7 +582,7 @@ class VOXParser:
                 duration=duration,
                 effect_index=effect_index,
             )
-        elif self._current_section in (VOXSection.SPCONTROLLER, VOXSection.LOCKED_SPCONTROLLER):
+        elif self._current_section in SPCONTROLLER_SECTIONS:
             timepoint = self._convert_vox_timepoint(match["timepoint"])
             sp_type = match["sp_type"]
             info = SPControllerInfo(
