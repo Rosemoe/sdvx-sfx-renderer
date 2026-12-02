@@ -113,7 +113,8 @@ SECTION_REGEX: dict[VOXSection, re.Pattern] = {
     VOXSection.VERSION         : re.compile(r"(?P<version>\d+)"),
     VOXSection.BEAT_RESOLUTION : re.compile(r"\s*(?P<resolution>[+-]?\d+)"),
     VOXSection.TIME_SIGNATURE  : re.compile(r"(?P<timepoint>\d+,\d+,\d+)\s+(?P<upper>\d+)\s+(?P<lower>\d+)"),
-    VOXSection.BPM             : re.compile(r"(?P<timepoint>\d+,\d+,\d+)\s+(?P<bpm>\d+\.\d+)\s+(?P<unknown>\d+-?)"),
+    VOXSection.BPM             : re.compile(r"(?P<timepoint>\d+,\d+,\d+)\s+(?P<bpm>\d+\.\d+)\s+"
+                                             r"(?P<raw_bpm_info_value>\d+)(?P<scroll_stopped>-)?"),
     VOXSection.BPM_OPTION      : re.compile(r"^(?P<option>[^\t]+)(?:\t(?P<params>.*))?$"),
     VOXSection.TILT            : re.compile(r"(?P<timepoint>\d+,\d+,\d+)(\s+(?P<tilt_type>\d))?"),
     VOXSection.LYRICS          : re.compile(r"(?P<timepoint>\d+,\d+,\d+)\s+(?P<duration>\d+)\s+(?P<text>.+)"),
@@ -374,7 +375,7 @@ class VOXParser:
         elif self._current_section == VOXSection.BPM:
             timepoint = self._convert_vox_timepoint(match["timepoint"])
             bpm = Decimal(match["bpm"])
-            # Ignoring stops because it's unnecessary (for now)
+            # The '-' suffix freezes visual scrolling, not the audio timeline.
             self._chart.bpms[timepoint] = bpm
         elif self._current_section == VOXSection.BPM_OPTION:
             params = match["params"]

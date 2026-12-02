@@ -312,9 +312,9 @@ class SPControllerData:
 class BpmOption:
     """One raw option from the VOX version 13 ``BPM OPTION`` section.
 
-    Parameters are preserved as strings. Known options currently are
-    ``ConstantScroll`` with one float parameter and ``RepresentativeBpm``
-    with one integer parameter.
+    Parameters are preserved as strings. ``ConstantScroll`` takes an integer
+    toggle (0 disables it; nonzero enables it). ``RepresentativeBpm`` takes a
+    float and overrides the default representative BPM when positive.
     """
 
     option: str
